@@ -8,7 +8,7 @@ category: "Transformer & LLM"
 tags: ["Self-Attention", "Multi-Head", "Positional Encoding", "Parallelism"]
 pdf: "논문/Transformer & LLM/Transformer.pdf"
 predecessors: ["lstm", "bi-lstm", "gru", "layernorm", "resnet"]
-successors: ["gpt-1", "bert", "vit", "rope", "flashattention", "rt-1"]
+successors: ["gpt-1", "bert", "vit", "rope", "flashattention", "rt-1", "act"]
 ---
 
 ## 한 줄 요약
