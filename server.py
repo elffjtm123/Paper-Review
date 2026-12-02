@@ -79,6 +79,7 @@ def load_kb_data():
 def default_state():
     return {
         "sm2": {},            # paperId -> {interval, ease, reps, due, lastScore, attempts, wrong}
+        "qstats": {},         # quizId -> {seen, correct, streak, lastSeen, mastered, masteredAt}
         "quizHistory": [],    # [{date, score, total, paperIds, completedAt}]
         "dailyCompleted": {}, # YYYY-MM-DD -> {score, total, completedAt}
         "streak": 0,
