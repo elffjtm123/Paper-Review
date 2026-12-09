@@ -1241,11 +1241,12 @@ function scorePriority(q) {
     if (!rec) pri += 50; // never reviewed yet
     else {
       if (rec.due && rec.due <= today) pri += 70;
-      pri += (rec.wrong || 0) * 18;
+      pri += Math.min(rec.wrong || 0, 3) * 18; // 오답 가산점은 3번까지만 (한 논문만 계속 나오지 않게)
       pri -= (rec.reps || 0) * 4;
     }
   }
-  return pri;
+  // 논문 여러 개를 묶은 비교 문제가 논문 수만큼 점수를 더 받지 않도록 평균을 씁니다
+  return (q.papers || []).length ? pri / q.papers.length : pri;
 }
 
 /* 문제별 기록: 같은 문제 반복을 줄이고, 연속으로 맞힌 문제는 쉬게 합니다. */
@@ -1308,14 +1309,59 @@ function questionPriority(q) {
   return pri;
 }
 
-/* 가중 무작위 추출용 정렬 키. 우선순위가 높고 덜 출제된 문제일수록 앞에 올 확률이 큽니다.
-   weight = exp(priority / 40) / (1 + 출제 횟수), key = U^(1/weight) (Efraimidis–Spirakis) */
-function samplingKey(q) {
+/* 출제 균형용 기준값. 퀴즈를 만들 때 한 번 계산합니다.
+   - 문제별: 후보 중 가장 적게 나온 문제의 출제 횟수(minSeen)
+   - 논문별: 그 논문 문제가 나온 총횟수, 마지막으로 나온 날, 그리고 그 최솟값 */
+function primaryPaper(q) {
+  return (q.papers || [])[0] || "";
+}
+
+function samplingContext(pool) {
+  const paperSeen = new Map();
+  const paperLast = new Map();
+  for (const q of KB.quizzes) {
+    const st = qStat(q.id);
+    if (!st || !st.seen) continue;
+    for (const pid of q.papers || []) {
+      paperSeen.set(pid, (paperSeen.get(pid) || 0) + st.seen);
+      if (st.lastSeen && (!paperLast.has(pid) || st.lastSeen > paperLast.get(pid))) paperLast.set(pid, st.lastSeen);
+    }
+  }
+  let minSeen = Infinity;
+  let minPaperSeen = Infinity;
+  for (const q of pool) {
+    const st = qStat(q.id);
+    minSeen = Math.min(minSeen, st ? st.seen || 0 : 0);
+    minPaperSeen = Math.min(minPaperSeen, paperSeen.get(primaryPaper(q)) || 0);
+  }
+  return {
+    minSeen: Number.isFinite(minSeen) ? minSeen : 0,
+    minPaperSeen: Number.isFinite(minPaperSeen) ? minPaperSeen : 0,
+    paperSeen,
+    paperLast,
+  };
+}
+
+const SEEN_DECAY = 4;          // 가장 적게 나온 문제보다 1번 더 나올 때마다 뽑힐 확률 1/4
+const PAPER_SEEN_DECAY = 1.6;  // 같은 논문 문제가 다른 논문보다 1번 더 나올 때마다 1/1.6
+const PAPER_RECENT_DAYS = 2;   // 이 기간 안에 나온 논문은 다른 문제여도 뒤로 미룹니다
+
+/* 가중 무작위 추출용 정렬 키. 덜 나온 문제와 덜 나온 논문일수록 앞에 올 확률이 큽니다.
+   log(weight) = priority/40 - ln(4)·(출제 횟수 - 최소 출제 횟수)
+                 - ln(1.6)·(논문 출제 횟수 - 최소 논문 출제 횟수) - 최근 논문 감점
+   key = log(weight) + Gumbel 잡음 (U^(1/weight) 방식과 같은 분포, 아주 작은 가중치에도 안전) */
+function samplingKey(q, ctx) {
   const st = qStat(q.id);
   const seen = st ? st.seen || 0 : 0;
-  const w = Math.exp(Math.max(-500, Math.min(300, questionPriority(q))) / 40) / (1 + seen);
+  const pid = primaryPaper(q);
+  let logW = Math.max(-500, Math.min(300, questionPriority(q))) / 40;
+  logW -= Math.log(SEEN_DECAY) * Math.max(0, seen - ctx.minSeen);
+  logW -= Math.log(PAPER_SEEN_DECAY) * Math.max(0, (ctx.paperSeen.get(pid) || 0) - ctx.minPaperSeen);
+  const paperAgo = daysSince(ctx.paperLast.get(pid));
+  if (paperAgo < PAPER_RECENT_DAYS) logW -= 2 * (PAPER_RECENT_DAYS - paperAgo);
   const u = Math.random() || 1e-12;
-  return Math.log(u) / Math.max(w, 1e-12);
+  // log 공간에서 계산해 아주 작은 가중치도 순서가 뭉개지지 않게 합니다
+  return -Math.log(-Math.log(u)) + logW;
 }
 
 function masteryNote(q, justMastered) {
@@ -1356,7 +1402,8 @@ function startDailyQuiz(shuffle = false) {
   // 익힌 문제는 다른 문제가 남아 있으면 빼고, 그래도 모자랄 때만 씁니다
   const fresh = all.filter((q) => !isMastered(q));
   const pool = fresh.length >= count ? fresh : all;
-  const PRI = new Map(pool.map((q) => [q.id, samplingKey(q)]));
+  const ctx = samplingContext(pool);
+  const PRI = new Map(pool.map((q) => [q.id, samplingKey(q, ctx)]));
   const byPri = (a, b) => PRI.get(b.id) - PRI.get(a.id);
 
   // Split into 70% single-model quizzes vs 30% cross-paper link quizzes
